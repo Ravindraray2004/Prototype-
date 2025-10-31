@@ -1,0 +1,76 @@
+# main.py
+from fastapi import FastAPI, Query
+from fastapi.responses import JSONResponse
+import pandas as pd
+import requests, io, json
+
+app = FastAPI(title="Project Samarth Q&A")
+
+# === Load demo data ===
+# Example: Crop production and rainfall CSVs (replace with actual URLs)
+crop_url = "https://data.gov.in/sites/default/files/all_india_crop_production.csv"
+rain_url = "https://data.gov.in/sites/default/files/statewise_rainfall.csv"
+
+def load_csv(url, mapping):
+    r = requests.get(url)
+    df = pd.read_csv(io.StringIO(r.text))
+    df = df.rename(columns=mapping)
+    for c in df.columns:
+        if isinstance(df[c].iloc[0], str):
+            df[c] = df[c].str.strip()
+    return df
+
+crop_map = {"State/UT":"state","Year":"year","Crop":"crop","Production (Tonnes)":"production_tonnes"}
+rain_map = {"STATE_UT_NAME":"state","YEAR":"year","ANNUAL_RAINFALL":"rainfall_mm"}
+
+try:
+    crop_df = load_csv(crop_url, crop_map)
+    rain_df = load_csv(rain_url, rain_map)
+except:
+    # fallback dummy data
+    crop_df = pd.DataFrame({
+        "state":["Maharashtra","Gujarat","Maharashtra","Gujarat"],
+        "year":[2020,2020,2021,2021],
+        "crop":["Wheat","Wheat","Wheat","Wheat"],
+        "production_tonnes":[120,80,140,90]
+    })
+    rain_df = pd.DataFrame({
+        "state":["Maharashtra","Gujarat","Maharashtra","Gujarat"],
+        "year":[2020,2020,2021,2021],
+        "rainfall_mm":[900,850,950,880]
+    })
+
+# === Q&A endpoint ===
+@app.get("/ask")
+def ask(question: str = Query(..., description="User question")):
+    q = question.lower()
+    response = {"question": question}
+
+    if "rainfall" in q and "compare" in q:
+        # parse example: compare rainfall in state x and y
+        states = [s for s in ["maharashtra","gujarat","tamil nadu","bihar","karnataka"] if s in q]
+        if len(states) >= 2:
+            df = rain_df[rain_df["state"].str.lower().isin(states)]
+            res = df.groupby("state")["rainfall_mm"].mean().to_dict()
+            response["result"] = res
+            response["summary"] = f"Average rainfall (mm): " + ", ".join([f"{k}: {v:.1f}" for k,v in res.items()])
+        else:
+            response["summary"] = "Please mention at least two states to compare."
+    elif "trend" in q or "correlate" in q:
+        # dummy correlation demo
+        df = pd.merge(rain_df, crop_df, on=["state","year"], how="inner")
+        corr = df["production_tonnes"].corr(df["rainfall_mm"])
+        response["summary"] = f"Correlation between rainfall and production = {corr:.2f}."
+    else:
+        response["summary"] = "I can compare rainfall or compute correlations. Try asking about rainfall or production trends."
+
+    response["sources"] = [
+        {"dataset":"Crop Production","url":crop_url},
+        {"dataset":"Statewise Rainfall","url":rain_url}
+    ]
+    return JSONResponse(response)
+
+
+
+
+
